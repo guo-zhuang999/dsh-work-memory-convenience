@@ -1,0 +1,19 @@
+# 依赖
+node_modules/
+
+# 插件运行时状态：里面是你的本机路径，绝不能提交
+panel-state.json
+
+# 调试 / 日志
+route-debug.log
+*.log
+
+# npm 打包产物
+*.tgz
+
+# 本地示例规则文件（真正的规则放在你配置的文件夹里，例如 E:\rule）
+rules/
+
+# 系统垃圾文件
+.DS_Store
+Thumbs.db

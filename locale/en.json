@@ -1,0 +1,4 @@
+{
+  "title": "Work Memory + Rules",
+  "description": "Per-session work mode: inject rule files from a persistent memory folder into context, and on session end triage into three buckets — remember (rules file), one-off Q&A (archive folder), and low-frequency skill candidates."
+}

@@ -1,0 +1,56 @@
+{
+  "name": "dsh-work-memory-convenience",
+  "version": "1.0.0",
+  "description": "DeepSeek Harness work memory + rules plugin: per-session work mode, rule-file injection into context, and session-end triage into persistent rules / archive folders.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": {
+      "types": null,
+      "default": "./index.js"
+    },
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/",
+    "icon.svg"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guo-zhuang999/dsh-work-memory-convenience.git"
+  },
+  "keywords": [
+    "memory",
+    "rules",
+    "deepseek-harness",
+    "cordis",
+    "plugin"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "@deepseek-ai/cosmokit": "^1.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*"
+  }
+}

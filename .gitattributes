@@ -1,0 +1,6 @@
+# 跨平台行尾统一（Windows 开发，避免 Windows 的 CRLF 污染协作者的 Unix 环境）
+* text=auto
+*.js text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
