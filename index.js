@@ -140,26 +140,66 @@ async function readRules(dir) {
 }
 
 /**
+ * 判断一段用户消息是否是「系统注入的上下文噪声」（非真实对话内容）。
+ * 这些块常把会话文本撑到几十万字，导致整理分类器只看到噪声。
+ */
+const NOISE_MARKERS = [
+  'Current runtime context',            // DSH runtime 快照
+  'DeepSeek Harness implementation checkout',
+  'working directory',
+  '以下是本会话的持久记忆/底线规则',     // 持久记忆注入
+  'persistent memory',
+  '[memsearch] Recall available',       // 记忆唤起
+  'Recall available if needed',
+  'AGENT.md',                           // 人格注入
+  'bili-snapshot',
+  'compacted-summary',
+  '人格设定',
+  'Time sampled while preparing turn',  // 计时注入
+  'Browser time zone for this request',
+  '这是本系统的内置说明',
+  '遵循用户的人格设定',
+]
+function isInjectedNoise(txt) {
+  if (!txt || txt.length < 40) return false
+  return NOISE_MARKERS.some((m) => txt.includes(m))
+}
+
+/** 取会话文本中第一条非空用户消息的正文（前 200 字），做 note 兜底。 */
+function firstUserLine(text) {
+  if (!text) return ''
+  const m = text.match(/\[User\]\s*([\s\S]*?)(?=\n\[Assistant\]|\n\[User\]|$)/)
+  const raw = m ? m[1] : text
+  return raw.trim().slice(0, 200)
+}
+
+/**
  * 收集一个会话文本。用 session 派生事件渲染（User/Assistant/Tool）。
  * events 形如 snapshotEvents() 返回的 EventCollection / 数组。
  */
 function renderSessionText(session) {
   const lines = []
   try {
-    const evts = session?.snapshotEvents ? session.snapshotEvents() : (session?.events || [])
+    // 传入的可能是 Agent（其 .session 才是真正的 Session）或直接是 Session。
+    const s = session?.session ?? session
+    const evts = s?.snapshotEvents ? s.snapshotEvents() : (s?.events || [])
     const arr = Array.isArray(evts) ? evts : (evts?.events ? evts.events : [])
     for (const e of arr) {
       if (!e) continue
       const t = e.type
+      const d = e.data
       if (t === 'user/message') {
-        const m = e.message
-        const txt = typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '')
+        const content = d?.content
+        const txt = typeof content === 'string' ? content : JSON.stringify(content ?? '')
+        // 过滤系统注入的噪声消息（runtime 快照/持久记忆/人格/记忆唤起/bili 快照等），否则会话文本被撑到几十万字、分类器只能看到噪声。
+        if (isInjectedNoise(txt)) continue
         lines.push(`[User]\n${txt}`)
       } else if (t === 'assistant/message') {
-        const txt = typeof e?.message?.content === 'string' ? e.message.content : JSON.stringify(e?.message?.content ?? '')
+        const c = d?.message?.content
+        const txt = typeof c === 'string' ? c : JSON.stringify(c ?? '')
         lines.push(`[Assistant]\n${txt}`)
       } else if (t === 'tool/call') {
-        lines.push(`[Tool call] ${e?.name}(${JSON.stringify(e?.arguments ?? {})})`)
+        lines.push(`[Tool call] ${d?.name}(${JSON.stringify(d?.arguments ?? {})})`)
       }
     }
   } catch { /* 渲染失败则返回已收集部分 */ }
@@ -173,17 +213,33 @@ async function llmText(ctx, { provider, model, system, prompt, signal }) {
     throw new Error('llm service unavailable')
   }
   let out = ''
-  const stream = llm.stream({
-    provider,
-    model,
-    system,
-    messages: [{ role: 'user', content: prompt }],
-    temperature: 0,
-    signal,
-  })
-  for await (const chunk of stream) {
-    if (chunk.type === 'text-delta') out += chunk.text ?? ''
+  let types = []
+  let firstErr = ''
+  let finishReason = 'n/a'
+  try {
+    const stream = llm.stream({
+      provider,
+      model,
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      temperature: 0,
+      maxTokens: 32000,
+      signal,
+    })
+    for await (const chunk of stream) {
+      if (chunk && chunk.type) {
+        types.push(chunk.type)
+        if (chunk.type === 'finish') finishReason = chunk.reason ? JSON.stringify(chunk.reason) : 'undefined'
+      }
+      if (chunk.type === 'text-delta') out += chunk.text ?? ''
+    }
+  } catch (e) {
+    firstErr = (e && (e.stack || e.message || String(e))) || 'unknown'
   }
+  try {
+    await appendFile(path.join(PLUGIN_DIR, 'route-debug.log'),
+      `[${new Date().toISOString()}] LLMTEXT provider=${provider} model=${model} hasStream=llm:${!!llm} promptLen=${String(prompt).length} types=[${types.join(',')}] finish=${finishReason} outLen=${String(out).length} err=${String(firstErr).slice(0, 300)}\n`, 'utf8')
+  } catch { /* 忽略 */ }
   return out.trim()
 }
 
@@ -247,6 +303,14 @@ function targetFileName(folderName, conversationTitle, date = new Date()) {
 }
 
 /**
+ * 按对话固定一个文件：<folderName>.<conversationTitle>.md
+ * 用于 rule / skill：同一对话的补充内容不断追加到同一个文件后面（查重后追加），不带日期小时。
+ */
+function conversationFileName(folderName, conversationTitle) {
+  return `${folderName}.${cleanNamePart(conversationTitle)}.md`
+}
+
+/**
  * 由于命名只精确到小时，同一会话同一小时内多次归档会得到相同文件名。
  * 若目标已存在则追加 "-2"、"-3"…避免覆盖已有文件。
  */
@@ -265,6 +329,77 @@ async function uniqueMdPath(dir, fileName) {
   }
 }
 
+/** 文件是否已存在。 */
+async function exists(filePath) {
+  try {
+    await stat(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 归档层内容去重：目录里是否已有一个 .md 的首行摘要与给定 summary 相同。 */
+async function archiveHasSameSummary(dir, summary) {
+  const needle = (summary || '').trim()
+  if (!needle) return false
+  try {
+    const names = await readdir(dir)
+    for (const n of names) {
+      if (!n.endsWith('.md')) continue
+      try {
+        const txt = await readFile(path.join(dir, n), 'utf8')
+        // 归档文件格式：# 会话归档 <stamp>\n\n<summary>… 摘要即第二个非空块
+        const blocks = txt.split('\n').filter((l) => l.trim())
+        if (blocks.length >= 2 && blocks[1].trim() === needle) return true
+      } catch { /* 单文件读失败跳过 */ }
+    }
+  } catch { /* 目录读失败则视为无重复 */ }
+  return false
+}
+
+/** 通用内容查重：文件里是否已包含某个片段（用于 rule / skill 追加前查重）。文件不存在视为不重复。 */
+async function fileContainsText(filePath, needle) {
+  const need = (needle || '').trim()
+  if (!need) return true // 空内容一律视为「已存在」，避免写空
+  try {
+    const txt = await readFile(filePath, 'utf8')
+    return txt.includes(need)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 更新文件顶部的「最近整理时间」行，使其显示最近一次补充的时间。
+ * - 文件不存在 → 新建一个，头部写入最近整理时间。
+ * - 已有文件 → 若首行是「> 最近整理」则替换之，否则在最前面插入一行。
+ * 返回文件内容（追加用）。
+ */
+async function touchHeaderTime(filePath, stamp, prefix = '> 最近整理') {
+  let txt = ''
+  try {
+    txt = await readFile(filePath, 'utf8')
+  } catch {
+    txt = ''
+  }
+  const header = `> ${prefix}：${stamp}`
+  if (!txt) {
+    await writeFile(filePath, `${header}\n\n`, 'utf8')
+    return
+  }
+  if (txt.startsWith(`> ${prefix}`)) {
+    // 替换已有头部行
+    const nl = txt.indexOf('\n')
+    const head = nl >= 0 ? txt.slice(0, nl) : txt
+    const tail = nl >= 0 ? txt.slice(nl) : ''
+    const newTxt = `${header}${tail}`
+    if (newTxt !== txt) await writeFile(filePath, newTxt, 'utf8')
+    return
+  }
+  await writeFile(filePath, `${header}\n\n${txt}`, 'utf8')
+}
+
 // ---------------------------------------------------------------------------
 // Web server 路由（供左侧栏面板读写配置 / 打开文件夹）
 // ---------------------------------------------------------------------------
@@ -272,7 +407,7 @@ async function uniqueMdPath(dir, fileName) {
  * 在 webServer 上注册一组合法 JSON 路由。
  * 鉴权复用 DSH 的 connection.requestRejection（每个请求现取，服务后挂载）。
  */
-function registerPanelRoutes(ctx, webServer, config) {
+function registerPanelRoutes(ctx, webServer, config, organizeOne) {
   /**
    * 实时读当前生效配置（live），不依赖 apply 开头的冻结闭包。
    * 关闭则回退到闭包 getConfig()。返回 { workMode, memoryDir, archiveDir, skillDir }。
@@ -345,7 +480,13 @@ function registerPanelRoutes(ctx, webServer, config) {
         logReq('POST', req.url, body)
         try {
           if (sessionId && typeof body.workMode === 'boolean') {
-            await setSessionWorkMode(String(sessionId), body.workMode)
+            const sid = String(sessionId)
+            const wasOn = await sessionWorkMode(sid)
+            await setSessionWorkMode(sid, body.workMode)
+            // 需求1：工作模式由「开启」→「关闭」时，自动整理本次对话
+            if (wasOn && !body.workMode && typeof organizeOne === 'function') {
+              organizeOne(sid).catch(() => { /* 后台整理，失败不阻塞 */ })
+            }
             return sendJson(res, 200, {
               ok: true,
               sessionWorkMode: body.workMode,
@@ -370,7 +511,30 @@ function registerPanelRoutes(ctx, webServer, config) {
     },
   })
 
-  // POST /work-memory/open ➜ 在系统文件管理器打开一个配置目录
+  // POST /work-memory/organize { sessionId } ➜ 「一键整理」立即整理一次本次会话
+  registerAuthenticatedRoute({
+    kind: 'exact',
+    path: '/work-memory/organize',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const sid = String(body?.sessionId || '')
+      logReq('POST', req.url, body)
+      if (!sid) return sendJson(res, 400, { error: 'no sessionId' })
+      if (typeof organizeOne !== 'function') return sendJson(res, 500, { error: 'organize unavailable' })
+      try {
+        const result = await organizeOne(sid)
+        try {
+          await appendFile(path.join(PLUGIN_DIR, 'route-debug.log'),
+            `[${new Date().toISOString()}] ORGANIZE-RESULT sid=${sid} result=${JSON.stringify(result)}\n`, 'utf8')
+        } catch { /* 忽略 */ }
+        const success = result && (result.action === 'done' || result.done)
+        return sendJson(res, 200, { ok: true, success: !!success, ...result })
+      } catch (err) {
+        return sendJson(res, 500, { error: String(err?.message || err) })
+      }
+    },
+  })
   registerAuthenticatedRoute({
     kind: 'exact',
     path: '/work-memory/open',
@@ -413,6 +577,191 @@ export function apply(ctx, config = {}) {
 
   let skillCandidateCount = 0
 
+  // --- 整理一个会话：三分类 + 去重，写进对应文件夹。返回结果给调用方 ---
+  const inFlight = new Set() // 防止同一会话并发重复整理
+  const runOrganize = async (session) => {
+    const sid = session?.id
+    if (!sid) return { action: 'none', message: '无会话' }
+    if (inFlight.has(sid)) return { action: 'none', message: '整理进行中，请稍候' }
+    inFlight.add(sid)
+    try {
+      const live = await effectiveConfig(config, sid)
+      const text = renderSessionText(session)
+      if (!text) return { action: 'none', message: '没有可整理的内容' }
+      if (!live.memoryDir) return { action: 'none', message: '未配置持久记忆文件夹(规则层)' }
+      try {
+        await appendFile(path.join(PLUGIN_DIR, 'route-debug.log'),
+          `[${new Date().toISOString()}] ORGANIZE-START sid=${sid} textLen=${String(text).length} smp=${String(text).slice(0,160)}\n`, 'utf8')
+      } catch { /* 忽略 */ }
+
+      const curs = session?.session ?? session
+      const rc = curs?.requestContext?.() || {}
+      const model = config.classifyModel || rc.model || 'deepseek-v4-flash'
+      // provider 候选：显式配置 → 会话用的 → 常见账号/官方。逐个尝试，取第一个有输出的。
+      const providerCandidates = []
+      if (config.classifyProvider) providerCandidates.push(config.classifyProvider)
+      if (rc.provider) providerCandidates.push(rc.provider)
+      for (const p of ['deepseek-account', 'deepseek-official']) if (!providerCandidates.includes(p)) providerCandidates.push(p)
+      const existingRules = (await readRules(live.memoryDir)).slice(0, 6000)
+
+      const system =
+        '你是会话整理分类器。把会话内容按类别分条处理并去重，输出一个 JSON 数组：' +
+        '[{"action":"remember"|"archive"|"skill","summary":"一句话摘要","note":"要保存的内容","dedup":"new"|"skip"|"merge"|"overwrite"}, ...]。' +
+        '最重要的判定倾向（务必遵守）：**默认判 remember，只有确凿不属于用户信息的才判 archive**。' +
+        '"remember"=凡是本次会话里出现的、未来可能有用的持久信息，特别是：用户画像（身份/学历/职业/年龄/学习方向/技能掌握程度/短板）、用户的偏好与习惯、用户明确提出的要求或纠正、反复出现的指令、项目的关键决策、问题诊断结论与修复方案、用户告诉你的个人信息。这些即使只有一句也要单独判 remember。' +
+        '"archive"=**仅限**纯知识性、一次性、不含用户任何信息与待办的问答（解释某个通用概念/查某条资料/问天气）。比例不得超过 remember，宁可多判 remember。' +
+        '"skill"=可封装成工具的反复性任务（例如每次改代码都用 node --check 校验、每次排错先看日志）。' +
+        'dedup 含义（对照下文中「已有规则」判断本次 note 与旧内容的重复关系）：' +
+        '"new"=全新内容，直接新增；' +
+        '"skip"=与已有内容完全重复，本次应丢弃不保存；' +
+        '"merge"=与已有规则相关但可合并，把两条总结合并作为 note（去重合并）；' +
+        '"overwrite"=本次内容比已有更新更准，应覆盖旧规则。' +
+        '同一会话务必尽量多判出条目：画像/偏好/要求/决策各自成条 remember，可复用做法各成条 skill。' +
+        '每条 note 必须非空（用原话或高度忠实概括，不要编造），summary 必须是一句话。'
+
+      const prompt =
+        '请分类下面的会话内容（会先列会话最开头、再列最近的部分；越靠后越新，优先提取靠后的重要信息；务必默认多判 remember），尽量产出多条。\n```\n' +
+        '【会话开头】\n' + text.slice(0, 6000) + '\n' +
+        '【会话最近】\n' + text.slice(-26000) + '\n```\n' +
+        (existingRules
+          ? '\n已有的规则（用于去重判断）：\n```\n' + existingRules + '\n```\n'
+          : '\n(暂无已有规则)')
+
+      let jsonStr = ''
+      let llmErr = ''
+      let usedProvider = ''
+      try {
+        for (const cand of providerCandidates) {
+          try {
+            const out = await llmText(ctx, { provider: cand, model, system, signal: undefined, prompt })
+            if (out) {
+              jsonStr = out
+              usedProvider = cand
+              break
+            }
+          } catch (e) {
+            llmErr = (e && (e.message || String(e))) || 'unknown'
+          }
+        }
+      } catch (e) {
+        llmErr = (e && (e.stack || e.message || String(e))) || 'unknown'
+        jsonStr = ''
+      }
+      try {
+        await appendFile(path.join(PLUGIN_DIR, 'route-debug.log'),
+          `[${new Date().toISOString()}] ORGANIZE-LM providers=[${providerCandidates.join(',')}] used=${usedProvider} model=${model} err=${llmErr.slice(0, 300)} jsonLen=${String(jsonStr).length} jsonHead=${String(jsonStr).slice(0, 200)}\n`, 'utf8')
+      } catch { /* 忽略 */ }
+
+      // 解析出多条决策；解析失败则按启发式回退为一条
+      let decisions = []
+      if (jsonStr) {
+        try {
+          const parsed = JSON.parse(jsonStr.replace(/^```json|```$/g, '').trim())
+          const list = Array.isArray(parsed) ? parsed : [parsed]
+          decisions = list
+            .map((p) => ({
+              action: ['remember', 'archive', 'skill'].includes(p?.action) ? p.action : 'none',
+              summary: p?.summary || '',
+              // note 兜底：空则用 summary，再空用会话第一条真实用户消息
+              note: p?.note || p?.summary || firstUserLine(text),
+              dedup: ['new', 'skip', 'merge', 'overwrite'].includes(p?.dedup) ? p.dedup : 'new',
+            }))
+            .filter((d) => d.action !== 'none' && (d.note || d.summary))
+        } catch { /* fall through */ }
+      }
+      if (!decisions.length) {
+        const act = heuristicIsOneOff(text) ? 'archive' : 'remember'
+        decisions = [{ action: act, summary: '', note: heuristicIsOneOff(text) ? '' : text, dedup: 'new' }]
+      }
+
+      const stamp = stampNow()
+      const title = await readConversationTitle(sid)
+      try {
+        await appendFile(path.join(PLUGIN_DIR, 'route-debug.log'),
+          `[${new Date().toISOString()}] ORGANIZE-DECISIONS sid=${sid} title=${String(title)} decisions=${JSON.stringify(decisions.map((d) => ({ action: d.action, dedup: d.dedup, note: (d.note || '').slice(0, 60) })))}\n`, 'utf8')
+      } catch { /* 忽略 */ }
+      const done = []
+
+      for (const decision of decisions) {
+        // 完全重复 → 本次丢弃
+        if (decision.dedup === 'skip') continue
+        if (decision.action === 'remember' && decision.note) {
+          await ensureDir(live.memoryDir)
+          const target = path.join(live.memoryDir, conversationFileName('rule', title || '会话'))
+          // rule 层内容级查重：文件里已有同一条规则则跳过，避免重复追加
+          if (await fileContainsText(target, decision.note)) {
+            done.push('规则重复，跳过')
+            continue
+          }
+          const lbl =
+            decision.dedup === 'merge' ? ' (去重·合并)' :
+            decision.dedup === 'overwrite' ? ' (去重·覆盖旧规则)' : ''
+          await touchHeaderTime(target, stamp)
+          await appendFile(target, `\n## ${stamp}${lbl}\n${decision.note}\n`, 'utf8')
+          done.push(`记住：${decision.note.slice(0, 40)}`)
+          continue
+        }
+        if (decision.action === 'archive' && live.archiveDir) {
+          await ensureDir(live.archiveDir)
+          const fileName = targetFileName('garbage', title || '会话', new Date())
+          // 归档层去重：同一会话同一小时已归档过 → 跳过，不再生成 -2
+          const baseName = fileName.replace(/\.md$/, '')
+          const firstTarget = path.join(live.archiveDir, `${baseName}.md`)
+          if (await exists(firstTarget)) {
+            done.push('本时段已归档，跳过')
+            continue
+          }
+          // 内容级去重：归档目录里已有一模一样的摘要 → 跳过
+          const dupSummary = decision.summary || decision.note || text.slice(0, 120)
+          if (await archiveHasSameSummary(live.archiveDir, dupSummary)) {
+            done.push('相同归档内容，跳过')
+            continue
+          }
+          const target = await uniqueMdPath(live.archiveDir, fileName)
+          await writeFile(target, `# 会话归档 ${stamp}\n\n${dupSummary}\n`, 'utf8')
+          done.push('归档：' + dupSummary.slice(0, 40))
+          continue
+        }
+        if (decision.action === 'skill') {
+          skillCandidateCount += 1
+          const dupSummary = decision.summary || decision.note || text.slice(0, 120)
+          if (config.lowFreqSkillAsk && skillCandidateCount <= 5) {
+            const targetDir = live.skillDir || live.memoryDir
+            await ensureDir(targetDir)
+            const target = path.join(targetDir, conversationFileName('skill', title || '会话'))
+            // skill 层内容级查重：文件里已有同一条则跳过
+            if (await fileContainsText(target, dupSummary)) {
+              done.push('Skill 重复，跳过')
+              continue
+            }
+            await touchHeaderTime(target, stamp)
+            await appendFile(target, `- ${stamp}: ${dupSummary}\n`, 'utf8')
+            done.push('写入 Skill 候选')
+            continue
+          }
+          done.push('Skill 候选已达阈值，本次跳过')
+          continue
+        }
+      }
+
+      if (!done.length) return { action: 'none', message: '没有需要整理的内容' }
+      return { action: 'done', message: '已整理「' + (title || '会话') + '」：' + done.join('；') }
+    } catch (err) {
+      ctx.logger?.warn?.(`[work-memory] organize failed: ${err?.message || err}`)
+      return { action: 'none', message: '整理失败：' + String(err?.message || err) }
+    } finally {
+      inFlight.delete(sid)
+    }
+  }
+
+  // 按 sessionId 取会话并整理（供面板路由「一键整理」与「开关关闭自动整理」调用）
+  const organizeOne = async (sessionId) => {
+    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    const agent = agents?.get ? agents.get(String(sessionId)) : undefined
+    if (!agent) return { action: 'none', message: '找不到该会话' }
+    return runOrganize(agent)
+  }
+
   // 工作模式改为按会话独立（dock 里开关）。仅当三个文件夹都为空时完全关闭。
   if (!memoryDir && !archiveDir && !skillDir) return
 
@@ -423,7 +772,7 @@ export function apply(ctx, config = {}) {
     const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
     if (webServer === undefined) return
     try {
-      registerPanelRoutes(ctx, webServer, config)
+      registerPanelRoutes(ctx, webServer, config, organizeOne)
       panelAttempted = true
     } catch (err) {
       // 重复 (kind,path) 等错误：留待下一轮重试（旧实例尚未销毁时可能触发）。
@@ -467,72 +816,12 @@ export function apply(ctx, config = {}) {
     }
   }, { prepend: true })
 
-  // --- 2. 收尾三分类：会话销毁时处理 ---
+  // --- 2. 收尾整理：会话销毁时自动整理（工作模式需处于开启） ---
   ctx.on('session/disposed', async (session) => {
     try {
       const live = await effectiveConfig(config, session?.id)
       if (!live.workMode || !live.memoryDir) return
-      const text = renderSessionText(session)
-      if (!text) return
-
-      const rc = session?.requestContext?.() || {}
-      const provider = config.classifyProvider || rc.provider || 'deepseek'
-      const model = config.classifyModel || rc.model || 'deepseek-v4-flash'
-
-      const system =
-        '你是会话收尾分类器。根据"该记住的/一次性问答/需要工具的常用任务"三种类别，用 JSON 作答。' +
-        '只输出一个 JSON 对象：{"action":"remember"|"archive"|"skill"|"none","summary":"一句话摘要","note":"要记住的内容或说明"}。' +
-        '"remember"=对回答的纠正/反复出现的指令/用户的个人偏好、信息或要求；' +
-        '"archive"=一次性问答：解释概念、查资料、生活类(天气/价格等)咨询；' +
-        '"skill"=这本质是一个可以被封装成工具的反复性任务；' +
-        '"none"=无关紧要的闲聊或空会话。'
-
-      let jsonStr = ''
-      try {
-        jsonStr = await llmText(ctx, {
-          provider, model, system, signal: undefined,
-          prompt: `请分类下面的会话内容：\n\n${text.slice(0, 12000)}`,
-        })
-      } catch {
-        jsonStr = ''
-      }
-
-      // 解析 JSON（兜底朴素分类）
-      let decision = { action: 'none', summary: '', note: '' }
-      if (jsonStr) {
-        try {
-          const parsed = JSON.parse(jsonStr.replace(/^```json|```$/g, '').trim())
-          decision = { action: parsed.action || 'none', summary: parsed.summary || '', note: parsed.note || '' }
-        } catch {
-          decision = { action: heuristicIsOneOff(text) ? 'archive' : 'remember', summary: '', note: '' }
-        }
-      } else {
-        decision = { action: heuristicIsOneOff(text) ? 'archive' : 'remember', summary: '', note: '' }
-      }
-
-      const stamp = stampNow()
-      const summary = decision.summary || text.slice(0, 120)
-      const title = await readConversationTitle(session?.id)
-
-      if (decision.action === 'remember' && decision.note) {
-        // 追加进持久记忆规则文件，命名：<rule>.<对话名>.<日期>.<时>.md
-        await ensureDir(live.memoryDir)
-        const target = path.join(live.memoryDir, targetFileName('rule', title || '会话', new Date()))
-        await appendFile(target, `\n## ${stamp}\n${decision.note}\n`, 'utf8')
-      } else if (decision.action === 'archive' && live.archiveDir) {
-        await ensureDir(live.archiveDir)
-        const target = await uniqueMdPath(live.archiveDir, targetFileName('garbage', title || '会话', new Date()))
-        await writeFile(target, `# 会话归档 ${stamp}\n\n${summary}\n`, 'utf8')
-      } else if (decision.action === 'skill') {
-        // 低频技能沉淀 → skill 文件夹候选（不自动安装；超过阈值不再打扰）
-        skillCandidateCount += 1
-        if (config.lowFreqSkillAsk && skillCandidateCount <= 5) {
-          const targetDir = live.skillDir || live.memoryDir
-          await ensureDir(targetDir)
-          const target = path.join(targetDir, targetFileName('skill', title || '会话', new Date()))
-          await appendFile(target, `- ${stamp}: ${summary}\n`, 'utf8')
-        }
-      }
+      await runOrganize(session)
     } catch { /* 收尾失败绝不影响宿主 */ }
   })
 
@@ -561,7 +850,8 @@ export function apply(ctx, config = {}) {
       if (!text) return { ok: false, path: '' }
       const title = await readConversationTitle(exec?.agent?.id)
       await ensureDir(live.memoryDir)
-      const target = path.join(live.memoryDir, targetFileName('rule', title || '会话', new Date()))
+      const target = path.join(live.memoryDir, conversationFileName('rule', title || '会话'))
+      await touchHeaderTime(target, stampNow())
       await appendFile(target, `\n## ${stampNow()}\n${text}\n`, 'utf8')
       return { ok: true, path: target }
     },

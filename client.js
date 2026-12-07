@@ -87,7 +87,15 @@ window.__ModuleLoader__.load({
       '.wm-dock-state{font-size:11px;color:var(--wm-text-2);white-space:nowrap;}' +
       '.wm-dock.on{background:color-mix(in srgb,var(--wm-success) 14%,var(--wm-bg));' +
         'border-color:color-mix(in srgb,var(--wm-success) 55%,transparent);}' +
-      '.wm-dock.on .wm-dock-state{color:var(--wm-success);font-weight:600;}'
+      '.wm-dock.on .wm-dock-state{color:var(--wm-success);font-weight:600;}' +
+      '.wm-dock-btn{margin-left:2px;border:1px solid var(--wm-border);background:var(--wm-bg-2);color:var(--wm-text);' +
+        'border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap;}' +
+      '.wm-dock-btn:hover{border-color:var(--wm-brand);color:var(--wm-brand);}' +
+      '.wm-dock-btn:disabled{opacity:.55;cursor:default;}' +
+      '.wm-dock-toast{position:absolute;top:calc(100% + 6px);left:0;padding:5px 10px;border-radius:8px;font-size:12px;' +
+        'background:var(--wm-bg-2);border:1px solid color-mix(in srgb,var(--wm-success) 45%,transparent);' +
+        'color:var(--wm-success);box-shadow:0 4px 16px rgba(0,0,0,.3);white-space:nowrap;z-index:20;}' +
+      '.wm-dock-toast.err{border-color:color-mix(in srgb,var(--wm-error) 45%,transparent);color:var(--wm-error);}'
 
     function ensureCss() {
       if (typeof document === 'undefined') return
@@ -238,6 +246,10 @@ window.__ModuleLoader__.load({
       var setBusy = busy[1]
       var error = useState(null)
       var setError = error[1]
+      var orgBusy = useState(false)   // 一键整理进行中
+      var setOrgBusy = orgBusy[1]
+      var toast = useState(null)      // 整理完成提示 { text }
+      var setToast = toast[1]
 
       // 载入当前会话开关
       function load() {
@@ -251,6 +263,13 @@ window.__ModuleLoader__.load({
           .catch(function (err) { setError(String(err.message || err)) })
       }
       useEffect(load, [sessionId])
+
+      // toast 3 秒后自动消失
+      useEffect(function () {
+        if (toast[0] === null) return
+        var t = setTimeout(function () { setToast(null) }, 3000)
+        return function () { clearTimeout(t) }
+      }, [toast[0]])
 
       function toggle() {
         if (!sessionId) { setError('无 sessionId'); return }
@@ -271,8 +290,33 @@ window.__ModuleLoader__.load({
           .finally(function () { setBusy(false) })
       }
 
+      // 一键整理本次会话
+      function organize() {
+        if (!sessionId) { setError('无 sessionId'); return }
+        setOrgBusy(true)
+        setError(null)
+        setToast(null)
+        fetch('/work-memory/organize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sessionId }),
+        })
+          .then(function (res) { return res.json().then(function (d) { return { ok: res.ok, d: d } }) })
+          .then(function (r) {
+            if (!r.ok) throw new Error(r.d.error || 'organize failed')
+            if (r.d.success) {
+              setToast({ kind: 'ok', text: '已完毕' + (r.d.message ? '：' + r.d.message : '') })
+            } else {
+              setToast({ kind: 'err', text: (r.d.message || '整理失败') })
+            }
+          })
+          .catch(function (err) { setToast({ kind: 'err', text: '整理失败：' + String(err.message || err) }) })
+          .finally(function () { setOrgBusy(false) })
+      }
+
       return h('div', {
         className: 'wm-dock' + (on[0] ? ' on' : ''),
+        style: { position: 'relative' },
         title: '工作对话模式：开启后本会话执行规则注入与会话收尾三分类（仅作用于当前对话）；sessionId=' + sessionId,
       },
         h('span', { className: 'wm-dock-label' }, '工作'),
@@ -283,7 +327,13 @@ window.__ModuleLoader__.load({
           'aria-pressed': on[0],
         }, h('span', { className: 'wm-toggle-knob' })),
         h('span', { className: 'wm-dock-state' }, on[0] ? '已开启' : '已关闭'),
+        h('button', {
+          className: 'wm-dock-btn',
+          disabled: orgBusy[0] || !sessionId,
+          onClick: organize,
+        }, orgBusy[0] ? '整理中…' : '一键整理'),
         error[0] ? h('span', { className: 'wm-dock-state', style: { color: 'var(--wm-error)' } }, error[0]) : null,
+        toast[0] ? h('div', { className: 'wm-dock-toast' + (toast[0].kind === 'err' ? ' err' : '') }, toast[0].text) : null,
       )
     }
 

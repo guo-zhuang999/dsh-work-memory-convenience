@@ -1,6 +1,6 @@
 {
   "name": "dsh-work-memory-convenience",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DeepSeek Harness work memory + rules plugin: per-session work mode, rule-file injection into context, and session-end triage into persistent rules / archive folders.",
   "type": "module",
   "main": "index.js",
