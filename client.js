@@ -1,7 +1,7 @@
 /**
- * dsh-work-memory — browser half (左侧栏入口面板 + 会话内 dock).
+ * dsh-work-memory — browser half (设置页分区 + 会话内 dock).
  *
- * A) 左侧栏入口（sidebar.panellist + main）：
+ * A) 设置页分区（settings.section，与 dsh-pet 同一处）：
  *      「工作记忆」面板，管理三个文件夹（规则/无用/skill）地址 + 一键打开。
  * B) 每个会话的输入框上方 dock（conversation.input.dock，scope=session）：
  *      一个「工作对话模式」开关，仅作用于当前会话（sessionId），
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
     var CSS_TAG = 'dsh-work-memory-css'
 
     var CSS =
-      '.wm-root{' +
+      '.wm-root,.wm-dock{' +
         '--wm-bg:var(--dsw-alias-bg-layer-1,#1c1f26);' +
         '--wm-bg-2:var(--dsw-alias-bg-layer-2,#242830);' +
         '--wm-border:var(--dsw-alias-border-l1,rgba(148,163,184,.18));' +
@@ -44,8 +44,8 @@ window.__ModuleLoader__.load({
         '--wm-success:var(--dsw-alias-state-success-primary,#22c55e);' +
         '--wm-warn:var(--dsw-alias-state-warn-primary,#f59e0b);' +
         '--wm-error:var(--dsw-alias-state-error-primary,#ef4444);' +
-        'font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;' +
       '}' +
+      '.wm-root{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;}' +
       '.wm-box{border:1px solid var(--wm-border);border-radius:12px;background:var(--wm-bg);' +
         'color:var(--wm-text);padding:14px 16px;box-sizing:border-box;}' +
       '.wm-title{font-size:14px;font-weight:700;margin-bottom:4px;}' +
@@ -53,12 +53,13 @@ window.__ModuleLoader__.load({
       '.wm-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--wm-border);}' +
       '.wm-row-label{font-size:13px;font-weight:600;flex:1;min-width:0;}' +
       '.wm-row-note{font-size:11px;color:var(--wm-text-2);margin-top:2px;}' +
-      '.wm-toggle{position:relative;width:40px;height:22px;flex:none;cursor:pointer;border:none;border-radius:999px;' +
-        'background:var(--wm-bg-2);border:1px solid var(--wm-border);transition:background .16s ease;padding:0;}' +
-      '.wm-toggle.on{background:var(--wm-brand);border-color:var(--wm-brand);}' +
-      '.wm-toggle-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;' +
-        'transition:left .16s ease;}' +
-      '.wm-toggle.on .wm-toggle-knob{left:20px;}' +
+      '.wm-toggle{position:relative;width:42px;height:22px;flex:none;cursor:pointer;border-radius:999px;' +
+        'border:2px solid #fff;background:#0b0d10;box-sizing:border-box;padding:0;' +
+        'transition:background .16s ease,box-shadow .16s ease;}' +
+      '.wm-toggle.on{background:#22c55e;border-color:#fff;}' +
+      '.wm-toggle-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;' +
+        'box-shadow:0 1px 2px rgba(0,0,0,.45);transition:left .16s ease;}' +
+      '.wm-toggle.on .wm-toggle-knob{left:22px;}' +
       '.wm-field{margin:10px 0 0;}' +
       '.wm-field-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;}' +
       '.wm-field-caption{font-size:12px;font-weight:600;flex:1;min-width:0;}' +
@@ -70,8 +71,8 @@ window.__ModuleLoader__.load({
       '.wm-btn{border:1px solid var(--wm-border);background:var(--wm-bg-2);color:var(--wm-text);border-radius:6px;' +
         'padding:4px 11px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap;}' +
       '.wm-btn:hover{border-color:var(--wm-brand);color:var(--wm-brand);}' +
-      '.wm-btn.primary{background:var(--wm-brand);border-color:var(--wm-brand);color:#fff;font-weight:600;}' +
-      '.wm-btn.primary:hover{filter:brightness(1.1);color:#fff;}' +
+      '.wm-btn.primary{background:color-mix(in srgb,var(--wm-brand) 62%,#0b1220);border-color:color-mix(in srgb,var(--wm-brand) 62%,#0b1220);color:#fff;font-weight:600;}' +
+      '.wm-btn.primary:hover{filter:brightness(1.12);color:#fff;}' +
       '.wm-btn:disabled{opacity:.55;cursor:default;}' +
       '.wm-toast{margin-top:10px;padding:7px 12px;border-radius:8px;font-size:12px;border:1px solid var(--wm-border);' +
         'background:var(--wm-bg-2);color:var(--wm-text);}' +
@@ -79,14 +80,10 @@ window.__ModuleLoader__.load({
       '.wm-toast.err{border-color:color-mix(in srgb,var(--wm-error) 45%,transparent);color:var(--wm-error);}' +
       '.wm-hint{margin-top:12px;font-size:11px;color:var(--wm-text-2);line-height:1.5;}' +
       // ---- 会话内 dock（conversation.input.dock）----
-      '.wm-dock{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;' +
-        'border:1px solid var(--wm-border);border-radius:999px;background:var(--wm-bg);' +
+      '.wm-dock{display:inline-flex;align-items:center;gap:8px;padding:0;border:none;background:transparent;' +
         'font-size:12px;color:var(--wm-text);cursor:default;user-select:none;box-sizing:border-box;}' +
-      '.wm-dock:hover{border-color:var(--wm-brand);}' +
       '.wm-dock-label{font-weight:600;white-space:nowrap;}' +
       '.wm-dock-state{font-size:11px;color:var(--wm-text-2);white-space:nowrap;}' +
-      '.wm-dock.on{background:color-mix(in srgb,var(--wm-success) 14%,var(--wm-bg));' +
-        'border-color:color-mix(in srgb,var(--wm-success) 55%,transparent);}' +
       '.wm-dock.on .wm-dock-state{color:var(--wm-success);font-weight:600;}' +
       '.wm-dock-btn{margin-left:2px;border:1px solid var(--wm-border);background:var(--wm-bg-2);color:var(--wm-text);' +
         'border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap;}' +
@@ -343,17 +340,10 @@ window.__ModuleLoader__.load({
       var slots = ctx.get('slots')
       if (slots === undefined) return
       ensureCss()
-      // 左侧栏入口图标
-      slots.inject('sidebar.panellist', function () {
-        return slots.register(
-          { name: 'sidebar.panellist', id: 'work-memory', order: 50, label: '工作记忆' },
-          function () { return React.createElement(SidebarIcon) },
-        )
-      })
-      // 该入口被选中时显示的中央面板（main slot 以入口 id 为 key）
-      slots.inject('main', function () {
-        return slots.register(
-          { name: 'main', key: 'work-memory' },
+      // 设置页里的「工作记忆」分区（与 dsh-pet 的 settings.section 同一处）
+      slots.inject('settings.section', function* () {
+        yield slots.register(
+          { name: 'settings.section', id: 'work-memory-config', order: 40, label: function () { return '工作记忆' } },
           function () { return React.createElement(WorkMemoryPanel) },
         )
       })

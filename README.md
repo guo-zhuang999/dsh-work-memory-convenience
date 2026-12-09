@@ -8,8 +8,8 @@ DeepSeek Harness（DSH）bundle 插件：给每个对话一个可切换的「工
 
 - **按会话的工作模式开关**：每个对话的输入框上方出现「工作对话模式」开关，
   只作用于当前对话，随时可开可关。
-- **左侧栏 🧠 入口面板**：随时修改三个文件夹路径（保存即时生效）+
-  一键在系统文件管理器中打开任意一个文件夹。
+- **设置页「工作记忆」分区**：在 DSH「设置 → 工作记忆」里随时修改三个文件夹路径
+  （保存即时生效）+ 一键在系统文件管理器中打开任意一个文件夹。
 - **三个文件夹**：
   - **持久记忆文件夹（规则层）**：工作模式开启时把文件夹下所有 `*.md`
     读入上下文作为底线规则；收尾时把「该记住的」追加进去。
@@ -33,11 +33,11 @@ npm i dsh-work-memory-convenience
 ```
 
 通过 DSH 插件管理器（plugin manager / install_bundle）把该包装进你的 profile 后，
-左侧栏会出现 🧠 入口，对话输入框上方出现工作模式开关。
+DSH 设置页左侧导航里会出现「工作记忆」，对话输入框上方出现工作模式开关。
 
 ## 配置
 
-- 左侧栏面板（或插件设置页）里改三个文件夹路径，保存后**即时生效**，无需重启宿主。
+- 设置页「工作记忆」分区里改三个文件夹路径，保存后**即时生效**，无需重启宿主。
 - 面板状态（三个文件夹路径 + 每个会话的开关状态）持久化在插件目录的
   `panel-state.json` 中；首次安装的默认路径来自 `cordis.patch.yml`
   （`memoryDir` / `archiveDir` / `skillDir`）。
@@ -59,8 +59,8 @@ npm i dsh-work-memory-convenience
 
 - Host/Client 通信走 webServer 鉴权 HTTP 路由：
   `GET/POST /work-memory/state`（state 支持 `?sessionId=` 按会话查开关）、
-  `POST /work-memory/open`（打开文件夹）。
-- 客户端注册 `sidebar.panellist` + `main`（左侧栏面板）与
+  `POST /work-memory/open`（打开文件夹）、`POST /work-memory/organize`（立即整理本会话）。
+- 客户端注册 `settings.section`（设置页「工作记忆」分区）与
   `conversation.input.dock`（会话内开关），纯 `React.createElement`，无构建步骤。
 - 当前对话名称读取自宿主 `session_projcache` 投影文件（`record.rows.title.val`）。
 
